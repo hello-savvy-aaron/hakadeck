@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { markEmailed, saveLead } from "@/lib/admin/leads";
 
 // Soft-gate lead capture for the Free Guides & Tools system. The PDF is never
 // withheld (the client links straight to it) — this just records who asked and
@@ -68,6 +69,13 @@ export async function POST(req: Request) {
 
   const { email, guide } = parsed.data;
 
+  // Saved first, so a failed email can't lose the lead (docs/ADMIN-PLAN.md).
+  const leadId = await saveLead(req, {
+    kind: "guide",
+    email,
+    project: guide === "newsletter" ? "Newsletter signup" : `Guide: ${guide}`,
+  });
+
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     console.log("[guide-lead] RESEND_API_KEY unset — logging instead of sending:");
@@ -97,6 +105,7 @@ export async function POST(req: Request) {
       logLeadFallback("resend-rejected", { email, guide });
       return NextResponse.json({ error: "Send failed" }, { status: 502 });
     }
+    await markEmailed(leadId);
     return NextResponse.json({ ok: true, id: result.data?.id });
   } catch (err) {
     console.error("[guide-lead] resend exception:", err);

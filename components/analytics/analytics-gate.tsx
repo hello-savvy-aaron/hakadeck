@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
 
 // Kill switch for every behavior-reporting pixel (GTM, GA4, Google Ads,
 // Reddit, Vercel Analytics, and the CTA click listeners). The owner visits
@@ -43,6 +44,8 @@ const getServerSnapshot = () => false;
 
 export function AnalyticsGate({ children }: { children: React.ReactNode }) {
   const enabled = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  // Pete's admin (app/admin) is never counted as site traffic.
+  const isAdmin = usePathname()?.startsWith("/admin");
 
-  return enabled ? <>{children}</> : null;
+  return enabled && !isAdmin ? <>{children}</> : null;
 }

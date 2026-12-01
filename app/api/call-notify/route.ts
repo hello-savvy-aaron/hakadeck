@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { attributionSchema, geoFromHeaders, visitorContextLines } from "@/lib/visitor-context";
+import { markEmailed, saveLead } from "@/lib/admin/leads";
 
 // Emails Pete the moment a visitor taps a call button, with everything we
 // know about the caller: the page they called from, the page they landed on,
@@ -56,6 +57,10 @@ export async function POST(req: Request) {
 
   const { number, page, attribution } = parsed.data;
 
+  // Saved first (docs/ADMIN-PLAN.md): a tap has no caller details, but Pete
+  // can match it to the call he got.
+  const leadId = await saveLead(req, { kind: "call", page, attribution });
+
   const { city } = geoFromHeaders(req);
   const clickedAt = new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
@@ -98,6 +103,7 @@ export async function POST(req: Request) {
       console.error("[call-notify] resend rejected:", result.error);
       return NextResponse.json({ error: "Send failed" }, { status: 502 });
     }
+    await markEmailed(leadId);
     return NextResponse.json({ ok: true, id: result.data?.id });
   } catch (err) {
     console.error("[call-notify] resend exception:", err);

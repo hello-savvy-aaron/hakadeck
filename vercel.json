@@ -5,5 +5,11 @@
     "deploymentEnabled": {
       "main": false
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/admin/cron/keepalive",
+      "schedule": "17 9 * * *"
+    }
+  ]
 }

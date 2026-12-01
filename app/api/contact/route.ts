@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { contactSchema } from "@/lib/contact-schema";
 import { attributionSchema, visitorContextLines } from "@/lib/visitor-context";
+import { markEmailed, saveLead } from "@/lib/admin/leads";
 
 const HITS = new Map<string, { count: number; first: number }>();
 const WINDOW_MS = 60_000;
@@ -65,6 +66,27 @@ export async function POST(req: Request) {
   if (parsed.data.website) {
     return NextResponse.json({ ok: true });
   }
+
+  // Saved first, so a failed email can't lose the lead (docs/ADMIN-PLAN.md).
+  // Photos ride only in the email for now; the row keeps the count.
+  const d = parsed.data;
+  const leadId = await saveLead(req, {
+    kind: "contact",
+    name: d.name,
+    email: d.email,
+    phone: d.phone,
+    project: [
+      d.projectType,
+      d.squareFootage ? `~${d.squareFootage} sq ft` : null,
+      d.features?.length ? d.features.join(", ") : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    message: d.message,
+    theirSource: d.referralSource,
+    photoCount: d.photos?.length ?? 0,
+    attribution,
+  });
 
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -146,6 +168,7 @@ export async function POST(req: Request) {
       logLeadFallback("resend-rejected", parsed.data);
       return NextResponse.json({ error: "Send failed" }, { status: 502 });
     }
+    await markEmailed(leadId);
     return NextResponse.json({ ok: true, id: result.data?.id });
   } catch (err) {
     console.error("[contact] resend exception:", err);

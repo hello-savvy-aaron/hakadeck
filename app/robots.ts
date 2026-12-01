@@ -28,7 +28,7 @@ const AI_CRAWLERS = [
   "CCBot",
 ];
 
-const DISALLOW = ["/api/", "/no-track"];
+const DISALLOW = ["/api/", "/no-track", "/admin"];
 
 export default function robots(): MetadataRoute.Robots {
   const base = site.url.replace(/\/$/, "");
