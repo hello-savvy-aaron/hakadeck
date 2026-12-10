@@ -1,7 +1,10 @@
 import Link from "next/link";
-import { CallBackRow } from "@/components/admin/call-back-row";
+import { Suspense } from "react";
+import { LeadTable } from "@/components/admin/lead-table";
+import { DailyTraffic } from "@/components/admin/daily-traffic";
+import { dailyVisitors, eventsByWeek, type EventSeries } from "@/lib/google/metrics";
 import { PasskeyPrompt } from "@/components/admin/passkey-prompt";
-import { RANGES, loadDashboard, pickRange, type Trend } from "@/lib/admin/dashboard";
+import { RANGES, loadDashboard, pickRange, trend, type Trend } from "@/lib/admin/dashboard";
 import { money, shortSource, when } from "@/lib/admin/lead-view";
 
 // Admin home: "Is it working?" (ADMIN-PLAN Phase 2). Desktop-first, stacks on a phone.
@@ -11,6 +14,14 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Dashboard" };
 
 const COLOR: Record<Trend, string> = { good: "#4cc27a", flat: "#e0b400", bad: "#ef4444", none: "#a3a3a3" };
+// Aaron wants the traffic story from the start of summer, whatever range is picked.
+const TRAFFIC_START = "2026-06-01";
+// How people reach out, from GA4 events. Each starts at its first recorded week.
+const TAP_EVENTS = [
+  { event: "call_click", label: "Call taps", sub: "tapped the phone number" },
+  { event: "email_click", label: "Email taps", sub: "tapped the email address" },
+  { event: "generate_lead", label: "Form submissions", sub: "sent the quote form" },
+];
 const card = "rounded-2xl border border-neutral-800 bg-neutral-950";
 
 function greeting(now: Date) {
@@ -57,6 +68,37 @@ function Tile({ label, value, delta, sub, trend, spark, empty, href }: {
   );
 }
 
+/** A weekly sparkline since the event's first record, with the total and the last 4 weeks vs the 4 before. */
+function TapTile({ label, sub, series }: { label: string; sub: string; series: EventSeries | null }) {
+  if (!series || !series.first) {
+    return (
+      <div className={`${card} p-5`}>
+        <p className="text-sm text-neutral-400">{label}</p>
+        <p className="mt-1.5 font-display text-4xl font-extrabold text-neutral-600">—</p>
+        <p className="mt-0.5 text-sm text-neutral-400">{series ? "None recorded since June 1." : "Shows once Google Analytics is connected."}</p>
+      </div>
+    );
+  }
+  const xs = series.weeks.map((w) => w.n);
+  const recent = xs.slice(-4).reduce((a, b) => a + b, 0);
+  const before = xs.length >= 8 ? xs.slice(-8, -4).reduce((a, b) => a + b, 0) : null;
+  const t = trend(recent, before);
+  const since = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${series.first}T00:00:00Z`));
+  return (
+    <div className={`${card} p-5`}>
+      <p className="text-sm text-neutral-400">{label}</p>
+      <p className="mt-1.5 flex items-baseline gap-2.5">
+        <span className="font-display text-4xl font-extrabold">{series.total}</span>
+        <span className="text-[15px] font-bold" style={{ color: COLOR[t] }}>{recent} in the last 4 weeks</span>
+      </p>
+      <p className="mt-0.5 text-sm text-neutral-400">{sub}, since the week of {since}</p>
+      <svg width="100%" height="48" viewBox="0 0 96 40" preserveAspectRatio="none" role="img" aria-label={`${label} per week since ${since}`} className="mt-3 block">
+        <polyline points={sparkPoints(xs)} fill="none" stroke={COLOR[t]} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
+
 /** A small stat in the ad-spend section. */
 function Stat({ label, value, note, trend }: { label: string; value: string; note?: string; trend?: Trend }) {
   return (
@@ -65,6 +107,35 @@ function Stat({ label, value, note, trend }: { label: string; value: string; not
       <p className="mt-1 font-display text-3xl font-extrabold">{value}</p>
       {note && <p className="mt-0.5 text-sm font-semibold" style={{ color: COLOR[trend ?? "none"] }}>{note}</p>}
     </div>
+  );
+}
+
+function Placeholder({ title, height, small }: { title: string; height: string; small?: boolean }) {
+  return (
+    <section className={`${card} ${height} p-5`} aria-busy="true">
+      <p className={small ? "text-sm text-neutral-400" : "font-display text-2xl font-extrabold"}>{title}</p>
+      <p className="mt-2 text-sm text-neutral-500">Loading from Google Analytics…</p>
+    </section>
+  );
+}
+
+async function TrafficSection() {
+  const daily = await dailyVisitors(TRAFFIC_START);
+  if (daily) return <DailyTraffic days={daily} />;
+  return (
+    <section className={`${card} p-5`}>
+      <h2 className="font-display text-2xl font-extrabold">People on the site, every day</h2>
+      <p className="mt-2 text-sm text-neutral-400">Daily traffic shows here once Google Analytics is connected.</p>
+    </section>
+  );
+}
+
+async function TapSection() {
+  const taps = await eventsByWeek(TRAFFIC_START, TAP_EVENTS.map((t) => t.event));
+  return (
+    <section className="grid gap-4 md:grid-cols-3" aria-label="How people reach out">
+      {TAP_EVENTS.map((t) => <TapTile key={t.event} label={t.label} sub={t.sub} series={taps?.[t.event] ?? null} />)}
+    </section>
   );
 }
 
@@ -78,14 +149,6 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const leadDelta = d.reached.change == null ? undefined : arrow(d.reached.change);
   const a = d.ads;
 
-  // Leads ×10 share the visitors' axis, so the two lines can be compared by eye.
-  const hasVisitors = d.chart.some((w) => w.visitors != null);
-  const max = Math.max(...d.chart.map((w) => Math.max(w.leads * 10, w.visitors ?? 0)), 10);
-  const n = d.chart.length;
-  const x = (i: number) => (i * 600) / Math.max(n - 1, 1);
-  const y = (v: number) => 185 - (v / max) * 160;
-  const leadLine = d.chart.map((w, i) => `${x(i)},${y(w.leads * 10)}`).join(" ");
-  const visitorLine = d.chart.map((w, i) => `${x(i)},${y(w.visitors ?? 0)}`).join(" ");
   const spendMax = Math.max(...(a.weekly ?? []).map((w) => w.spend), 1);
   const weekLabel = (w: Date) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(w));
 
@@ -93,6 +156,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     <main className="flex-1 bg-black text-white">
       <div className="mx-auto flex max-w-[1200px] flex-col gap-7 px-4 pt-7 pb-12 sm:px-6">
         <div className="text-black [&>div]:mb-0 [&>div]:bg-white"><PasskeyPrompt /></div>
+
+        {/* GA4's long reports can be slow: these stream in, the rest of the page doesn't wait. */}
+        <Suspense fallback={<Placeholder title="People on the site, every day" height="h-[330px]" />}>
+          <TrafficSection />
+        </Suspense>
+        <Suspense fallback={<div className="grid gap-4 md:grid-cols-3">{TAP_EVENTS.map((t) => <Placeholder key={t.event} title={t.label} height="h-[190px]" small />)}</div>}>
+          <TapSection />
+        </Suspense>
 
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -111,13 +182,18 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </nav>
         </div>
 
-        <section className="grid gap-4 md:grid-cols-3" aria-label="Is it working?">
+        <section className={`grid gap-4 ${d.google ? "md:grid-cols-3" : "md:grid-cols-2"}`} aria-label="Is it working?">
           <Tile label="Calls & leads" value={String(d.reached.value)} delta={leadDelta}
             sub={d.reached.source === "ga4"
               ? `calls, forms & email taps, ${period} · ${d.reached.saved} in your leads list`
               : `people reached out, ${period}`}
             trend={d.reached.trend} spark={d.reached.spark} />
-          <Tile label="Found you on Google" sub="" empty="Shows Google searches, map calls and directions once Search Console and Google Business are connected." />
+          {/* Hidden until Search Console / Google Business feed it real numbers. */}
+          {d.google && (
+            <Tile label="Found you on Google" value={String(d.google.value)}
+              sub={`clicks from Google search, ${period} · shown ${d.google.impressions.toLocaleString()} times`}
+              trend={d.google.trend} spark={d.google.spark} />
+          )}
           {a.spend != null ? (
             <Tile href="#ads" label="Ad money → jobs" value={usd(a.spend)}
               delta={a.won > 0 ? `won ${money(a.won)}` : undefined}
@@ -131,18 +207,22 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           )}
         </section>
 
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <section className="min-w-0">
-            <div className="mb-3 flex items-baseline justify-between">
-              <h2 className="font-display text-2xl font-extrabold">Call these back</h2>
-              <Link href="/admin/leads" className="text-sm text-haka-sky">All leads →</Link>
+        <section className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-2xl font-extrabold">
+              Call these back <span className="text-base font-semibold text-neutral-500">{d.openCount} open</span>
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href="/admin/leads/new" className="flex h-10 items-center rounded-lg border border-dashed border-neutral-600 px-3.5 text-sm font-semibold">+ Add a lead</Link>
+              <Link href="/admin/leads" className="flex h-10 items-center px-2 text-sm text-haka-sky">All leads →</Link>
             </div>
-            <div className={`${card} overflow-hidden`}>
-              {d.callBack.length === 0 ? (
-                <p className="px-5 py-10 text-center text-neutral-400">All caught up. New leads land here the moment they come in.</p>
-              ) : (
-                <ul>{d.callBack.map((l) => <CallBackRow key={l.id} lead={l} now={now.toISOString()} />)}</ul>
-              )}
+          </div>
+          <div className={`${card} overflow-hidden`}>
+            {d.callBack.length === 0 ? (
+              <p className="px-5 py-10 text-center text-neutral-400">All caught up. New leads land here the moment they come in.</p>
+            ) : (
+              <LeadTable leads={d.callBack} now={now.toISOString()} />
+            )}
               {d.lastTap && (
                 <p className="bg-neutral-950 px-5 py-3.5 text-sm text-neutral-400">
                   Someone tapped <b className="text-white">Call</b>
@@ -150,60 +230,23 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                   {shortSource(d.lastTap.source) && `, via ${shortSource(d.lastTap.source)}`} · {when(new Date(d.lastTap.created_at), now)}
                 </p>
               )}
-            </div>
-            <Link href="/admin/leads/new" className="mt-3 inline-flex h-11 items-center rounded-lg border border-dashed border-neutral-600 px-4 text-sm font-semibold">
-              + Add a lead
-            </Link>
-          </section>
-
-          <aside className="flex min-w-0 flex-col gap-4">
-            <button disabled className="flex h-16 items-center justify-center gap-2.5 rounded-2xl bg-white text-lg font-bold text-black disabled:opacity-60" title="Posting comes in a later release">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>
-              Post a job everywhere
-            </button>
-            <p className="-mt-2 text-center text-xs text-neutral-500">Coming soon: Instagram and Google in one tap.</p>
-            <div className={`${card} p-5`}>
-              <h2 className="mb-3 font-display text-lg font-extrabold">How people searched</h2>
-              {d.searches ? (
-                <ol className="flex flex-col gap-2.5">
-                  {d.searches.map((s) => (
-                    <li key={s.q} className="flex justify-between gap-3 text-sm"><span className="text-neutral-200">{s.q}</span><span className="text-neutral-400">{s.n}</span></li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="text-sm text-neutral-400">The top Google searches that found you show here once Search Console is connected.</p>
-              )}
-            </div>
-          </aside>
-        </div>
-
-        <section className={`${card} p-5`}>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-5 gap-y-2">
-            <h2 className="font-display text-2xl font-extrabold">Do the numbers line up?</h2>
-            <div className="flex flex-wrap gap-4 text-[13px] text-neutral-300">
-              <span className="text-neutral-500"><i className="mr-1.5 inline-block h-[3px] w-3.5 bg-neutral-600 align-middle" />Google clicks (not connected)</span>
-              {hasVisitors
-                ? <span><i className="mr-1.5 inline-block h-[3px] w-3.5 bg-haka-sky align-middle" />Site visitors</span>
-                : <span className="text-neutral-500"><i className="mr-1.5 inline-block h-[3px] w-3.5 bg-neutral-600 align-middle" />Site visitors (not connected)</span>}
-              <span><i className="mr-1.5 inline-block h-[3px] w-3.5 bg-haka-teal align-middle" />Leads ×10</span>
-            </div>
           </div>
-          <svg width="100%" height="200" viewBox="0 0 600 200" preserveAspectRatio="none" role="img"
-            aria-label={`Site visitors and leads per week, last ${n} weeks.`} className="mt-4 block">
-            {[50, 100, 150].map((y) => <line key={y} x1="0" y1={y} x2="600" y2={y} stroke="#222" />)}
-            {hasVisitors && <polyline points={visitorLine} fill="none" stroke="#85c7f2" strokeWidth="2.5" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />}
-            <polyline points={leadLine} fill="none" stroke="#729b79" strokeWidth="2.5" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
-          </svg>
-          <div className="mt-1.5 flex justify-between text-xs text-neutral-500">
-            <span>Week of {weekLabel(d.chart[0].week)}</span>
-            <span>This week</span>
-          </div>
-          <p className="mt-3 text-sm text-neutral-400">
-            {hasVisitors
-              ? "Visitors from Google Analytics; leads from your leads list. Google clicks join once Search Console is connected."
-              : "Google clicks (Search Console) and site visitors (Google Analytics) join this chart once the Google service account is added to the site."}
-          </p>
+          {d.openCount > d.callBack.length && (
+            <p className="mt-2 text-sm text-neutral-500">Showing {d.callBack.length} of {d.openCount}. <Link href="/admin/leads" className="text-haka-sky">See them all →</Link></p>
+          )}
         </section>
+
+        {d.searches && (
+          <div className={`${card} p-5`}>
+            <h2 className="mb-3 font-display text-lg font-extrabold">How people searched</h2>
+            <ol className="flex flex-col gap-2.5">
+          {d.searches.map((s) => (
+                <li key={s.q} className="flex justify-between gap-3 text-sm"><span className="text-neutral-200">{s.q}</span>
+                  <span className="shrink-0 text-neutral-400">{s.clicks} {s.clicks === 1 ? "click" : "clicks"} · seen {s.impressions}</span></li>
+              ))}
+            </ol>
+          </div>
+            )}
 
         <section id="ads" className={`${card} scroll-mt-20 p-5`}>
           <h2 className="font-display text-2xl font-extrabold">How your ads are doing</h2>

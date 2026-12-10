@@ -1,7 +1,7 @@
 import "server-only";
 import { mustDb } from "@/lib/admin/db";
 import type { LeadRow } from "@/lib/admin/lead-view";
-import { adCampaigns, adWeekly, leadEvents, weekly as ga4Weekly, type Window } from "@/lib/google/metrics";
+import { adCampaigns, adWeekly, googleSearch, leadEvents, weekly as ga4Weekly, type Window } from "@/lib/google/metrics";
 
 // The /admin dashboard's numbers (ADMIN-PLAN Phase 2). Leads come from our own
 // table; visitors, lead events and Google Ads spend from GA4 (Ads is linked to it).
@@ -82,23 +82,38 @@ export async function loadDashboard(range: Range) {
   const leadSpark = last12.map((w) => w.leads);
   const wonSpark = last12.map((w) => w.won_ads);
 
-  const callBack = await sql<LeadRow[]>`
-    select * from leads
-    where kind in ('contact','manual') and status in ('new','called','quoting')
-    order by (status = 'new') desc, created_at desc
-    limit 6`;
+  // Open leads with their history: how many other times this person reached out
+  // (same phone digits or same email), and when we first heard from them.
+  const callBack = await sql<(LeadRow & { updated_at: Date | null; repeats: number; first_seen: Date })[]>`
+    select l.*, coalesce(h.repeats, 0)::int as repeats, coalesce(h.first_seen, l.created_at) as first_seen
+    from leads l
+    left join lateral (
+      select count(*) as repeats, min(o.created_at) as first_seen from leads o
+      where o.id <> l.id and (
+        (l.phone is not null and length(regexp_replace(l.phone, '\D', '', 'g')) >= 7
+          and regexp_replace(o.phone, '\D', '', 'g') = regexp_replace(l.phone, '\D', '', 'g'))
+        or (l.email is not null and lower(o.email) = lower(l.email)))
+    ) h on true
+    where l.kind in ('contact','manual') and l.status in ('new','called','quoting')
+    order by (l.status = 'new') desc, l.created_at desc
+    limit 12`;
+  const [{ open }] = await sql<{ open: number }[]>`
+    select count(*)::int as open from leads where kind in ('contact','manual') and status in ('new','called','quoting')`;
 
   // GA4 windows. "all" starts before the site's GA4 property existed; GA4 just returns what it has.
   const cur: Window = range.days == null ? { start: "2020-01-01", end: "today" } : { start: `${range.days - 1}daysAgo`, end: "today" };
   const prev: Window | null = range.days == null ? null : { start: `${range.days * 2 - 1}daysAgo`, end: `${range.days}daysAgo` };
   const chartWin: Window = { start: `${weeks * 7}daysAgo`, end: "today" };
-  const [gWeeks, gLeads, gLeadsPrev, camps, campsPrev, spendWeeks] = await Promise.all([
+  const [gWeeks, gLeads, gLeadsPrev, camps, campsPrev, spendWeeks, gsc, gscPrev, gscChart] = await Promise.all([
     ga4Weekly(chartWin),
     leadEvents(cur),
     prev ? leadEvents(prev) : null,
     adCampaigns(cur),
     prev ? adCampaigns(prev) : null,
     adWeekly(chartWin),
+    googleSearch(cur),
+    prev ? googleSearch(prev) : null,
+    googleSearch({ start: `${12 * 7}daysAgo`, end: "today" }),
   ]);
   const monday = (d: Date) => new Date(d).toISOString().slice(0, 10);
   const sum = (xs: { spend: number; clicks: number; leads: number }[], k: "spend" | "clicks" | "leads") => xs.reduce((a, c) => a + c[k], 0);
@@ -157,8 +172,21 @@ export async function loadDashboard(range: Range) {
       campaigns: camps ?? [],
       weekly: spendWeeks ? weekly.slice(-chartWeeks).map((w) => ({ week: w.week, spend: spendWeeks.get(monday(w.week)) ?? 0 })) : null,
     },
-    google: null as null | { value: number; trend: Trend; spark: number[] }, // Search Console + GBP: not connected
-    searches: null as null | { q: string; n: number }[], // Search Console top queries: not connected
+    // Search Console (organic Google search). null until the service account can read it.
+    google: gsc
+      ? {
+          value: gsc.clicks,
+          impressions: gsc.impressions,
+          position: gsc.position,
+          trend: gscPrev ? trend(gsc.clicks, gscPrev.clicks) : ("none" as Trend),
+          spark: gscChart ? last12.map((w) => {
+            const from = monday(w.week);
+            const to = new Date(new Date(from).getTime() + 7 * 86_400_000).toISOString().slice(0, 10);
+            return gscChart.days.filter((d) => d.date >= from && d.date < to).reduce((a, d) => a + d.clicks, 0);
+          }) : [],
+        }
+      : null,
+    searches: gsc && gsc.queries.length ? gsc.queries : null,
     chart: weekly.slice(-chartWeeks).map((w) => ({
       week: w.week,
       leads: w.leads,
@@ -166,6 +194,7 @@ export async function loadDashboard(range: Range) {
       visitors: gWeeks ? (gWeeks.get(monday(w.week))?.visitors ?? 0) : null,
     })),
     callBack: callBack.map((l) => ({ ...l, id: Number(l.id) })),
+    openCount: open,
     lastTap: lastTap ?? null,
   };
 }

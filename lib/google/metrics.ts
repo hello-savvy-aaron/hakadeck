@@ -1,5 +1,6 @@
 import "server-only";
-import { ga4Configured, isoWeekMonday, runReport } from "@/lib/google/ga4";
+import { unstable_cache } from "next/cache";
+import { ga4Configured, isoWeekMonday, runReport, searchAnalytics } from "@/lib/google/ga4";
 
 // What the dashboard asks GA4 for. Each returns null when GA4 isn't set up or
 // Google errors, so the page can show an empty state instead of failing.
@@ -78,4 +79,92 @@ export const adWeekly = (w: Window) =>
       out.set(k, (out.get(k) ?? 0) + r.metrics[0]);
     }
     return out;
+  });
+
+/** Site visitors per day since `start` (YYYY-MM-DD), oldest first, missing days as 0. */
+const dailyVisitorsRaw = (start: string) =>
+  (async () => {
+    const rows = await runReport({
+      dateRanges: [{ startDate: start, endDate: "today" }],
+      dimensions: [{ name: "date" }],
+      metrics: [{ name: "activeUsers" }],
+      limit: 1000,
+    });
+    const byDay = new Map(rows.map((r) => [`${r.dims[0].slice(0, 4)}-${r.dims[0].slice(4, 6)}-${r.dims[0].slice(6)}`, r.metrics[0]]));
+    const out: { day: string; visitors: number }[] = [];
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
+    for (let d = new Date(`${start}T00:00:00Z`); ; d = new Date(d.getTime() + 86_400_000)) {
+      const k = d.toISOString().slice(0, 10);
+      if (k > today) break;
+      out.push({ day: k, visitors: byDay.get(k) ?? 0 });
+    }
+    return out;
+  })();
+
+// GA4 can take 30 s on long daily reports, so these long-range answers are kept
+// for an hour across requests. Errors throw past the cache, so a failure is never stored.
+const dailyCached = unstable_cache(dailyVisitorsRaw, ["ga4-daily-visitors"], { revalidate: 3600 });
+export const dailyVisitors = (start: string) => safe("dailyVisitors", () => dailyCached(start));
+
+export type EventSeries = { first: string | null; total: number; weeks: { week: string; n: number }[] };
+
+/**
+ * Weekly counts of each GA4 event since `start`, each series starting at the
+ * week of its first recorded event (so a tag added in August doesn't show a flat June).
+ */
+const eventsByWeekRaw = (start: string, events: string[]) =>
+  (async () => {
+    const rows = await runReport({
+      dateRanges: [{ startDate: start, endDate: "today" }],
+      dimensions: [{ name: "isoYearIsoWeek" }, { name: "eventName" }],
+      metrics: [{ name: "eventCount" }],
+      dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: events } } },
+      limit: 5000,
+    });
+    // Every Monday from the start's week to this week.
+    const mondays: string[] = [];
+    const s = new Date(`${start}T00:00:00Z`);
+    for (let d = new Date(s.getTime() - ((s.getUTCDay() + 6) % 7) * 86_400_000); d <= new Date(); d = new Date(d.getTime() + 7 * 86_400_000)) {
+      mondays.push(d.toISOString().slice(0, 10));
+    }
+    const out: Record<string, EventSeries> = {};
+    for (const e of events) {
+      const counts = new Map<string, number>();
+      for (const r of rows) if (r.dims[1] === e) counts.set(isoWeekMonday(r.dims[0]), (counts.get(isoWeekMonday(r.dims[0])) ?? 0) + r.metrics[0]);
+      const firstIdx = mondays.findIndex((m) => (counts.get(m) ?? 0) > 0);
+      const weeks = firstIdx < 0 ? [] : mondays.slice(firstIdx).map((m) => ({ week: m, n: counts.get(m) ?? 0 }));
+      out[e] = { first: weeks[0]?.week ?? null, total: weeks.reduce((a, w) => a + w.n, 0), weeks };
+    }
+    return out;
+  })();
+
+const eventsCached = unstable_cache(eventsByWeekRaw, ["ga4-events-by-week"], { revalidate: 3600 });
+export const eventsByWeek = (start: string, events: string[]) => safe("eventsByWeek", () => eventsCached(start, events));
+
+/** GA4-style window ("27daysAgo"/"today"/"2024-01-01") → YYYY-MM-DD for Search Console. */
+function gscDate(d: string): string {
+  const m = /^(\d+)daysAgo$/.exec(d);
+  const t = d === "today" ? new Date() : m ? new Date(Date.now() - Number(m[1]) * 86_400_000) : new Date(d);
+  // Search Console keeps about 16 months.
+  const floor = new Date(Date.now() - 480 * 86_400_000);
+  return (t < floor ? floor : t).toISOString().slice(0, 10);
+}
+
+/** Google search clicks/impressions, weekly clicks, and top queries. Null if Search Console isn't reachable. */
+export const googleSearch = (w: Window) =>
+  safe("googleSearch", async () => {
+    const range = { startDate: gscDate(w.start), endDate: gscDate(w.end), type: "web" };
+    const [totals, days, queries] = await Promise.all([
+      searchAnalytics({ ...range }),
+      searchAnalytics({ ...range, dimensions: ["date"], rowLimit: 1000 }),
+      searchAnalytics({ ...range, dimensions: ["query"], rowLimit: 8 }),
+    ]);
+    const t = totals[0] ?? { clicks: 0, impressions: 0, position: 0 };
+    return {
+      clicks: t.clicks,
+      impressions: t.impressions,
+      position: t.position,
+      days: days.map((r) => ({ date: r.keys[0], clicks: r.clicks })),
+      queries: queries.map((r) => ({ q: r.keys[0], clicks: r.clicks, impressions: r.impressions })),
+    };
   });
