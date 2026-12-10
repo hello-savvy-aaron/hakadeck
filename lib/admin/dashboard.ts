@@ -9,13 +9,13 @@ import { adCampaigns, adWeekly, googleSearch, leadEvents, weekly as ga4Weekly, t
 // page shows an empty state instead of a number.
 
 export const RANGES = [
-  { key: "30d", label: "30 days", days: 30, weeks: 12 },
-  { key: "90d", label: "90 days", days: 90, weeks: 13 },
-  { key: "1y", label: "1 year", days: 365, weeks: 52 },
-  { key: "all", label: "All time", days: null, weeks: null },
+  { key: "7d", label: "1 week", period: "the last week", days: 7, weeks: 12 },
+  { key: "30d", label: "1 month", period: "the last month", days: 30, weeks: 12 },
+  { key: "90d", label: "3 months", period: "the last 3 months", days: 90, weeks: 13 },
+  { key: "all", label: "All time", period: "all time", days: null, weeks: null },
 ] as const;
 export type Range = (typeof RANGES)[number];
-export const pickRange = (key?: string): Range => RANGES.find((r) => r.key === key) ?? RANGES[0];
+export const pickRange = (key?: string): Range => RANGES.find((r) => r.key === key) ?? RANGES[1];
 
 const TZ = "America/Denver";
 // People reaching out: forms, hand-added leads and Call taps. Guide sign-ups aren't asking for a quote.
@@ -197,4 +197,18 @@ export async function loadDashboard(range: Range) {
     openCount: open,
     lastTap: lastTap ?? null,
   };
+}
+
+/** Jobs Pete marked won, counted on the day they were marked (Denver time). Empty if the DB is unreachable. */
+export async function winsByDay(start: string): Promise<Map<string, number>> {
+  try {
+    const sql = mustDb();
+    const rows = await sql<{ day: string; n: number }[]>`
+      select to_char((updated_at at time zone ${TZ})::date, 'YYYY-MM-DD') as day, count(*)::int as n
+      from leads where status = 'won' and updated_at >= ${start}::date
+      group by 1`;
+    return new Map(rows.map((r) => [r.day, r.n]));
+  } catch {
+    return new Map();
+  }
 }

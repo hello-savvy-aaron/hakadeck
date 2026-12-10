@@ -81,29 +81,40 @@ export const adWeekly = (w: Window) =>
     return out;
   });
 
-/** Site visitors per day since `start` (YYYY-MM-DD), oldest first, missing days as 0. */
+export type DayPoint = { day: string; visitors: number; form: number; call: number; email: number };
+
+/** Site visitors and lead events (form, call tap, email tap) per day since `start` (YYYY-MM-DD), oldest first, missing days as 0. */
 const dailyVisitorsRaw = (start: string) =>
   (async () => {
-    const rows = await runReport({
-      dateRanges: [{ startDate: start, endDate: "today" }],
-      dimensions: [{ name: "date" }],
-      metrics: [{ name: "activeUsers" }],
-      limit: 1000,
-    });
-    const byDay = new Map(rows.map((r) => [`${r.dims[0].slice(0, 4)}-${r.dims[0].slice(4, 6)}-${r.dims[0].slice(6)}`, r.metrics[0]]));
-    const out: { day: string; visitors: number }[] = [];
+    const range = [{ startDate: start, endDate: "today" }];
+    const [rows, ev] = await Promise.all([
+      runReport({ dateRanges: range, dimensions: [{ name: "date" }], metrics: [{ name: "activeUsers" }], limit: 1000 }),
+      runReport({
+        dateRanges: range,
+        dimensions: [{ name: "date" }, { name: "eventName" }],
+        metrics: [{ name: "eventCount" }],
+        dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: LEAD_EVENTS } } },
+        limit: 5000,
+      }),
+    ]);
+    const iso = (d: string) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+    const byDay = new Map(rows.map((r) => [iso(r.dims[0]), r.metrics[0]]));
+    const evKey: Record<string, "form" | "call" | "email"> = { generate_lead: "form", call_click: "call", email_click: "email" };
+    const evDay = new Map<string, number>(ev.map((r) => [`${iso(r.dims[0])}|${evKey[r.dims[1]]}`, r.metrics[0]]));
+    const out: DayPoint[] = [];
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
     for (let d = new Date(`${start}T00:00:00Z`); ; d = new Date(d.getTime() + 86_400_000)) {
       const k = d.toISOString().slice(0, 10);
       if (k > today) break;
-      out.push({ day: k, visitors: byDay.get(k) ?? 0 });
+      const e = (t: string) => evDay.get(`${k}|${t}`) ?? 0;
+      out.push({ day: k, visitors: byDay.get(k) ?? 0, form: e("form"), call: e("call"), email: e("email") });
     }
     return out;
   })();
 
 // GA4 can take 30 s on long daily reports, so these long-range answers are kept
 // for an hour across requests. Errors throw past the cache, so a failure is never stored.
-const dailyCached = unstable_cache(dailyVisitorsRaw, ["ga4-daily-visitors"], { revalidate: 3600 });
+const dailyCached = unstable_cache(dailyVisitorsRaw, ["ga4-daily-v2"], { revalidate: 3600 });
 export const dailyVisitors = (start: string) => safe("dailyVisitors", () => dailyCached(start));
 
 export type EventSeries = { first: string | null; total: number; weeks: { week: string; n: number }[] };

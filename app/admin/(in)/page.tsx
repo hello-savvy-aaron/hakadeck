@@ -4,7 +4,7 @@ import { LeadTable } from "@/components/admin/lead-table";
 import { DailyTraffic } from "@/components/admin/daily-traffic";
 import { dailyVisitors, eventsByWeek, type EventSeries } from "@/lib/google/metrics";
 import { PasskeyPrompt } from "@/components/admin/passkey-prompt";
-import { RANGES, loadDashboard, pickRange, trend, type Trend } from "@/lib/admin/dashboard";
+import { RANGES, loadDashboard, winsByDay, pickRange, trend, type Trend } from "@/lib/admin/dashboard";
 import { money, shortSource, when } from "@/lib/admin/lead-view";
 
 // Admin home: "Is it working?" (ADMIN-PLAN Phase 2). Desktop-first, stacks on a phone.
@@ -120,8 +120,8 @@ function Placeholder({ title, height, small }: { title: string; height: string; 
 }
 
 async function TrafficSection() {
-  const daily = await dailyVisitors(TRAFFIC_START);
-  if (daily) return <DailyTraffic days={daily} />;
+  const [daily, wins] = await Promise.all([dailyVisitors(TRAFFIC_START), winsByDay(TRAFFIC_START)]);
+  if (daily) return <DailyTraffic days={daily.map((d) => ({ ...d, won: wins.get(d.day) ?? 0 }))} />;
   return (
     <section className={`${card} p-5`}>
       <h2 className="font-display text-2xl font-extrabold">People on the site, every day</h2>
@@ -143,7 +143,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const range = pickRange((await searchParams).range);
   const d = await loadDashboard(range);
   const now = new Date();
-  const period = range.days == null ? "all time" : `the last ${range.label}`;
+  const period = range.period;
 
   const arrow = (n: number) => `${n >= 0 ? "▲" : "▼"} ${Math.abs(n)}`;
   const leadDelta = d.reached.change == null ? undefined : arrow(d.reached.change);
