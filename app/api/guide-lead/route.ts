@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { markEmailed, saveLead } from "@/lib/admin/leads";
+import { markEmailed, notSavedNote, saveLead } from "@/lib/admin/leads";
 
 // Soft-gate lead capture for the Free Guides & Tools system. The PDF is never
 // withheld (the client links straight to it) — this just records who asked and
@@ -98,7 +98,7 @@ export async function POST(req: Request) {
       to: TO,
       replyTo: email,
       subject: `${label}: ${email}`,
-      text: [`${label}`, `Email: ${email}`, `At: ${new Date().toISOString()}`].join("\n"),
+      text: notSavedNote(leadId) + [`${label}`, `Email: ${email}`, `At: ${new Date().toISOString()}`].join("\n"),
     });
     if (result.error) {
       console.error("[guide-lead] resend rejected:", result.error);

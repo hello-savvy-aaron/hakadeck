@@ -24,7 +24,10 @@ export type NewLead = {
  */
 export async function saveLead(req: Request, lead: NewLead): Promise<number | null> {
   const sql = db();
-  if (!sql) return null;
+  if (!sql) {
+    console.error(`[leads] NOT SAVED (${lead.kind}): DATABASE_URL is not set`);
+    return null;
+  }
   try {
     const { location } = geoFromHeaders(req);
     const a = lead.attribution ?? null;
@@ -39,7 +42,7 @@ export async function saveLead(req: Request, lead: NewLead): Promise<number | nu
       returning id`;
     return row?.id ?? null;
   } catch (err) {
-    console.error("[leads] save failed:", err);
+    console.error(`[leads] NOT SAVED (${lead.kind}): database error:`, err);
     return null;
   }
 }
@@ -53,4 +56,14 @@ export async function markEmailed(id: number | null): Promise<void> {
   } catch (err) {
     console.error("[leads] mark emailed failed:", err);
   }
+}
+
+/**
+ * A warning line for the top of Pete's email when the lead wasn't saved, so a
+ * broken database shows up in his inbox instead of only in a log nobody reads.
+ */
+export function notSavedNote(leadId: number | null): string {
+  return leadId == null
+    ? "⚠️ This lead was NOT saved to the admin (database problem). Add it by hand at hakadecks.com/admin/leads/new.\n\n"
+    : "";
 }

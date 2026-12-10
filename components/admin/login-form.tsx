@@ -38,28 +38,40 @@ export function LoginForm() {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/admin/auth/code", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
-    setBusy(false);
-    if (!res.ok) return setError((await res.json().catch(() => ({}))).error || "Couldn't send a code.");
-    setStep("code");
+    try {
+      const res = await fetch("/api/admin/auth/code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return setError((await res.json().catch(() => ({}))).error || "Couldn't send a code.");
+      setStep("code");
+    } catch {
+      // A blocked or dropped request used to leave the button on "Sending…" forever.
+      setError("Couldn't reach the server. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function verify(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/admin/auth/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, code }),
-    });
-    if (res.ok) return go();
+    try {
+      const res = await fetch("/api/admin/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, code }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) return go();
+      setError((await res.json().catch(() => ({}))).error || "That code didn't work.");
+    } catch {
+      setError("Couldn't reach the server. Check your connection and try again.");
+    }
     setBusy(false);
-    setError((await res.json().catch(() => ({}))).error || "That code didn't work.");
   }
 
   const showFaceFirst = canPasskey && hasPasskey && !useEmail;

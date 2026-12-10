@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { contactSchema } from "@/lib/contact-schema";
 import { attributionSchema, visitorContextLines } from "@/lib/visitor-context";
-import { markEmailed, saveLead } from "@/lib/admin/leads";
+import { markEmailed, notSavedNote, saveLead } from "@/lib/admin/leads";
 
 const HITS = new Map<string, { count: number; first: number }>();
 const WINDOW_MS = 60_000;
@@ -153,7 +153,7 @@ export async function POST(req: Request) {
       // valid reply address and would make Resend reject the send.
       ...(email ? { replyTo: email } : {}),
       subject: `🔥 New lead — ${action} ${name}: ${reachBack}`,
-      text,
+      text: notSavedNote(leadId) + text,
       ...(photos && photos.length
         ? {
             attachments: photos.map((p, i) => ({

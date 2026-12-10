@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { attributionSchema, geoFromHeaders, visitorContextLines } from "@/lib/visitor-context";
-import { markEmailed, saveLead } from "@/lib/admin/leads";
+import { markEmailed, notSavedNote, saveLead } from "@/lib/admin/leads";
 
 // Emails Pete the moment a visitor taps a call button, with everything we
 // know about the caller: the page they called from, the page they landed on,
@@ -95,7 +95,7 @@ export async function POST(req: Request) {
       from: FROM,
       to: TO,
       subject: `📞 Call button tapped on ${page}${city ? ` — caller near ${city}` : ""}`,
-      text,
+      text: notSavedNote(leadId) + text,
     });
     if (result.error) {
       // Unlike a contact-form lead, there's nothing to recover — the call

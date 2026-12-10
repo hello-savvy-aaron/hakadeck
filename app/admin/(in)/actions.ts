@@ -89,5 +89,5 @@ export async function addLead(prev: AddLeadState, form: FormData): Promise<AddLe
     insert into leads (kind, name, phone, email, city, project, their_source, source, note, emailed)
     values ('manual', ${d.name}, ${d.phone || null}, ${d.email || null}, ${d.city || null},
             ${d.project || null}, ${d.theirSource || null}, 'Added by hand', ${d.note || null}, true)`;
-  redirect("/admin");
+  redirect("/admin/leads");
 }
